@@ -2,7 +2,7 @@
 
 A production-grade algorithmic trading research and execution platform.
 
-> See [`docs/00_PROJECT_MANIFESTO.md`](docs/00_PROJECT_MANIFESTO.md) for the engineering
+> See [`docs/000_PROJECT_MANIFESTO.md`](docs/000_PROJECT_MANIFESTO.md) for the engineering
 > philosophy governing this project.
 
 ## Status
@@ -74,9 +74,30 @@ scripts/                 # developer/operational scripts (future)
 ## Development
 
 ```bash
-# Run tests
+# Install dependencies + git hooks
+uv sync
+uv run pre-commit install
+
+# Lint, format check, type check, and test — mirrors CI
+uv run ruff check
+uv run ruff format --check
+uv run mypy src
 uv run pytest
 ```
+
+On Windows, the same checks are available as PowerShell helpers under `scripts/`:
+
+| Script | Purpose |
+|--------|---------|
+| `scripts/setup.ps1` | `uv sync` + install pre-commit hooks |
+| `scripts/check.ps1` | Run lint, format check, type check, and tests (mirrors CI) |
+| `scripts/format.ps1` | Auto-fix lint issues and apply formatting |
+
+Test coverage is collected automatically (`pytest-cov`, configured in `pyproject.toml`) and
+printed as part of `uv run pytest`.
+
+CI (`.github/workflows/ci.yml`) runs the same four checks on every push and Pull Request to
+`main`.
 
 ## License
 

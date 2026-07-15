@@ -77,4 +77,3 @@ def test_get_settings_is_cached():
     second = get_settings()
 
     assert first is second
-

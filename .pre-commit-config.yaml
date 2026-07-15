@@ -1,0 +1,39 @@
+# Pre-commit hooks for ALFA ATLAS.
+#
+# Mirrors the checks run in CI (see .github/workflows/ci.yml) so issues are
+# caught locally before a Pull Request is opened, per the branch/PR workflow
+# defined in docs/040_ENGINEERING_HANDBOOK.md.
+#
+# Install once per clone:
+#   uv run pre-commit install
+#
+# Run manually against the whole repo:
+#   uv run pre-commit run --all-files
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.21
+    hooks:
+      - id: ruff
+        name: ruff check
+        args: [--fix]
+      - id: ruff-format
+        name: ruff format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: uv run mypy src
+        language: system
+        pass_filenames: false
+        types: [python]
+
+  - repo: local
+    hooks:
+      - id: pytest
+        name: pytest
+        entry: uv run pytest
+        language: system
+        pass_filenames: false
+        types: [python]
