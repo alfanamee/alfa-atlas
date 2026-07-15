@@ -1,0 +1,46 @@
+# CI for ALFA ATLAS.
+#
+# Every Pull Request must pass lint, formatting, type checking, and tests
+# before merge (docs/040_ENGINEERING_HANDBOOK.md — Pull Request Workflow,
+# Code Review Standards). This workflow enforces that automatically so
+# reviewers can focus on architecture rather than mechanical checks.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    name: Lint, type-check, and test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Ruff check
+        run: uv run ruff check
+
+      - name: Ruff format check
+        run: uv run ruff format --check
+
+      - name: Mypy
+        run: uv run mypy src
+
+      - name: Pytest
+        run: uv run pytest
