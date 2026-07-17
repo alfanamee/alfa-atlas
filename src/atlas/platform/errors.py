@@ -5,10 +5,10 @@ Handling), every exception raised by a Platform Core component inherits
 from `PlatformError`, so callers can catch Platform failures generically
 without enumerating every specific failure mode.
 
-`ConfigurationError` and `PluginError` are part of the full Section 21
-hierarchy but are owned by components outside this phase's scope
-(configuration validation depth and the Plugin System, respectively) and
-are intentionally omitted until those phases are implemented.
+`ConfigurationError` is part of the full Section 21 hierarchy but is
+owned by a component outside this phase's scope (configuration
+validation depth) and is intentionally omitted until that phase is
+implemented.
 """
 
 from __future__ import annotations
@@ -40,4 +40,14 @@ class DuplicateServiceError(PlatformError):
 
     Per Section 13 (Registration Rules), each interface may be registered
     exactly once.
+    """
+
+
+class PluginError(PlatformError):
+    """Raised for any Plugin System failure (Section 18).
+
+    Covers contract violations (a plugin package missing a valid
+    `plugin_class`), invalid lifecycle transitions (e.g. stopping a
+    plugin that was never started), and failures raised by a plugin's
+    own discovery, import, construction, `start()`, or `stop()`.
     """
