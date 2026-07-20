@@ -7,6 +7,8 @@ from atlas.platform.application import Application
 from atlas.platform.bootstrap import Bootstrap
 from atlas.platform.container import ServiceContainer
 from atlas.platform.errors import BootstrapError
+from atlas.platform.health import HealthService, HealthStatus
+from atlas.platform.lifecycle import Lifecycle, LifecycleState
 from atlas.platform.registry import ServiceRegistry
 
 
@@ -94,3 +96,67 @@ def test_bootstrap_error_chains_the_original_exception(monkeypatch):
         Bootstrap().run(settings=Settings(_env_file=None))
 
     assert exc_info.value.__cause__ is original
+
+
+# -- Lifecycle & Health --------------------------------------------
+
+
+def test_run_produces_a_context_with_a_lifecycle_in_created_state():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert isinstance(application.context.lifecycle, Lifecycle)
+    assert application.context.lifecycle.state is LifecycleState.CREATED
+
+
+def test_run_produces_a_context_with_a_health_service():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert isinstance(application.context.health, HealthService)
+
+
+def test_run_registers_lifecycle_in_the_container():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert application.context.container.resolve(Lifecycle) is application.context.lifecycle
+
+
+def test_run_registers_lifecycle_in_the_registry():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert Lifecycle in application.context.registry.registered_services()
+
+
+def test_run_registers_health_service_in_the_container():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert application.context.container.resolve(HealthService) is application.context.health
+
+
+def test_run_registers_health_service_in_the_registry():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert HealthService in application.context.registry.registered_services()
+
+
+def test_health_service_reports_not_started_before_the_application_is_started():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert application.context.health.status() is HealthStatus.NOT_STARTED
+    assert application.context.health.is_ready() is False
+    assert application.context.health.is_running() is False
+
+
+def test_health_service_reflects_the_context_lifecycle_once_started():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    application.start()
+
+    assert application.context.health.is_running() is True
+    assert application.context.health.is_ready() is True
+
+
+def test_two_runs_produce_independent_lifecycles():
+    first = Bootstrap().run(settings=Settings(_env_file=None))
+    second = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert first.context.lifecycle is not second.context.lifecycle

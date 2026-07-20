@@ -8,15 +8,20 @@ from loguru import logger
 from atlas.infrastructure.config import Settings
 from atlas.platform.container import ServiceContainer
 from atlas.platform.context import ApplicationContext
+from atlas.platform.health import HealthService
+from atlas.platform.lifecycle import Lifecycle
 from atlas.platform.registry import ServiceRegistry
 
 
 def _build_context() -> ApplicationContext:
+    lifecycle = Lifecycle(logger=logger)
     return ApplicationContext(
         settings=Settings(_env_file=None),
         logger=logger,
         container=ServiceContainer(),
         registry=ServiceRegistry(),
+        lifecycle=lifecycle,
+        health=HealthService(lifecycle=lifecycle),
     )
 
 
@@ -27,6 +32,8 @@ def test_context_exposes_required_services():
     assert context.logger is logger
     assert isinstance(context.container, ServiceContainer)
     assert isinstance(context.registry, ServiceRegistry)
+    assert isinstance(context.lifecycle, Lifecycle)
+    assert isinstance(context.health, HealthService)
 
 
 def test_context_is_immutable_after_initialization():
@@ -55,3 +62,5 @@ def test_two_contexts_hold_independent_services():
 
     assert first.container is not second.container
     assert first.registry is not second.registry
+    assert first.lifecycle is not second.lifecycle
+    assert first.health is not second.health
