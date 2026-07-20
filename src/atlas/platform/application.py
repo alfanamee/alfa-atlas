@@ -11,16 +11,19 @@ Bootstrap Sequence ends with "Return Application"), never the reverse
 Callers obtain an `Application` via `Bootstrap.run()`, not by importing
 this module directly.
 
-`start()`/`stop()` here track only whether the Platform is running.
-Full state-machine semantics (CREATED/STARTING/READY/STOPPING/STOPPED)
-belong to `Lifecycle`, which is a later, separately-approved phase
-(Section 30). Once `Lifecycle` exists, `Application` will delegate to
-`self._context.lifecycle` instead of tracking `_running` itself.
+An earlier implementation phase had `start()`/`stop()` track only
+whether the Platform was running, with a note that full state-machine
+semantics belonged to a later, separately-approved `Lifecycle` phase.
+That phase is this one:
+`Application` now delegates entirely to `self._context.lifecycle`
+(Section 16 explicitly allows `Application -> Lifecycle`) rather than
+tracking its own `_running` flag.
 """
 
 from __future__ import annotations
 
 from atlas.platform.context import ApplicationContext
+from atlas.platform.lifecycle import LifecycleState
 
 
 class Application:
@@ -32,7 +35,6 @@ class Application:
 
     def __init__(self, context: ApplicationContext) -> None:
         self._context = context
-        self._running = False
 
     @property
     def context(self) -> ApplicationContext:
@@ -41,17 +43,18 @@ class Application:
 
     @property
     def is_running(self) -> bool:
-        """Whether the Platform has been started and not yet stopped."""
-        return self._running
+        """Whether the Platform's Lifecycle is currently READY."""
+        return self._context.lifecycle.state is LifecycleState.READY
 
     def start(self) -> None:
-        """Mark the Platform as running.
+        """Start the Platform by driving its Lifecycle to READY.
 
         Idempotent: starting an already-running Platform is a no-op,
-        rather than an error, since no state machine governs transitions
-        at this phase.
+        matching the pre-Lifecycle behavior, rather than raising the
+        invalid-transition error `Lifecycle.start()` would raise if
+        called a second time directly.
         """
-        if self._running:
+        if self.is_running:
             return
 
         settings = self._context.settings
@@ -61,15 +64,15 @@ class Application:
             settings.version,
             settings.environment.value,
         )
-        self._running = True
+        self._context.lifecycle.start()
 
     def stop(self) -> None:
-        """Mark the Platform as stopped.
+        """Stop the Platform by driving its Lifecycle to STOPPED.
 
         Idempotent: stopping a Platform that isn't running is a no-op.
         """
-        if not self._running:
+        if not self.is_running:
             return
 
+        self._context.lifecycle.stop()
         self._context.logger.info("Platform stopped")
-        self._running = False

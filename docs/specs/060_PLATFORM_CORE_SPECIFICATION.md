@@ -6,7 +6,7 @@
 
 **Status:** Draft
 
-**Version:** 0.1
+**Version:** 0.2
 
 **Owner:** Architecture
 
@@ -14,7 +14,7 @@
 - Founder
 - CTO
 
-**Last Updated:** 2026-07-15
+**Last Updated:** 2026-07-20
 
 **Related Documents**
 
@@ -107,7 +107,6 @@ Services do not inherit behavior from a large framework.
 Dependencies always point inward.
 
 ```
-
 Application
 
 ↓
@@ -117,7 +116,6 @@ Platform
 ↓
 
 Infrastructure
-
 ```
 
 Business modules depend on Platform.
@@ -153,7 +151,6 @@ Future integrations should be adapters rather than architectural requirements.
 The Platform Core consists of the following components.
 
 ```
-
 Application
 │
 ├── Bootstrap
@@ -164,7 +161,6 @@ Application
 ├── Plugin Loader
 ├── Health
 └── Logging
-
 ```
 
 Each component owns a single responsibility.
@@ -278,14 +274,11 @@ State changes should always be logged.
 The Platform Core will reside under:
 
 ```
-
 src/
 
 atlas/
 
 platform/
-
-application/
 
 bootstrap.py
 
@@ -302,7 +295,6 @@ health.py
 plugins.py
 
 interfaces.py
-
 ```
 
 Each file owns exactly one responsibility.
@@ -791,11 +783,9 @@ Plugins shall never communicate directly with one another.
 The Platform discovers plugins from:
 
 ```
-
 src/
 atlas/
 plugins/
-
 ```
 
 Each immediate child package represents one plugin.
@@ -803,7 +793,6 @@ Each immediate child package represents one plugin.
 Example
 
 ```
-
 plugins/
 
 paper_trading/
@@ -813,7 +802,6 @@ research/
 exchange/
 
 analytics/
-
 ```
 
 ---
@@ -1084,6 +1072,8 @@ It monitors the Platform itself.
 ```python
 class HealthStatus(Enum):
 
+    NOT_STARTED = "not_started"
+
     STARTING = "starting"
 
     READY = "ready"
@@ -1115,6 +1105,22 @@ class HealthService:
 ---
 
 ## Health Rules
+
+NOT_STARTED
+
+means
+
+Lifecycle has not yet been started (`LifecycleState.CREATED`).
+
+This is the Platform's health prior to `Application.start()` being
+called. It is not an error condition.
+
+While status is NOT_STARTED:
+
+- `is_ready()` shall return `False`
+- `is_running()` shall return `False`
+
+---
 
 READY
 
@@ -1355,6 +1361,13 @@ These interfaces define the Platform API.
 
 No additional public APIs should be introduced without updating this specification.
 
+> **Note (recorded follow-up, not part of this revision):** `HealthService`
+> and `ServiceRegistry` are referenced by type in the `ApplicationContext`
+> stub above but do not yet have their own subsections in this section,
+> unlike their siblings `Lifecycle` and `ServiceContainer`. This is a
+> pre-existing completeness gap tracked as separate follow-up work and is
+> intentionally not resolved in this revision.
+
 ---
 
 # 24. Directory Layout
@@ -1495,6 +1508,7 @@ Verify
 
 Verify
 
+- NOT_STARTED
 - STARTING
 - READY
 - STOPPING

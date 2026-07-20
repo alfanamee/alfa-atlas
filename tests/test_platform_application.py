@@ -7,15 +7,20 @@ from atlas.infrastructure.logging import configure_logging
 from atlas.platform.application import Application
 from atlas.platform.container import ServiceContainer
 from atlas.platform.context import ApplicationContext
+from atlas.platform.health import HealthService
+from atlas.platform.lifecycle import Lifecycle, LifecycleState
 from atlas.platform.registry import ServiceRegistry
 
 
 def _build_context(settings: Settings | None = None) -> ApplicationContext:
+    lifecycle = Lifecycle(logger=logger)
     return ApplicationContext(
         settings=settings if settings is not None else Settings(_env_file=None),
         logger=logger,
         container=ServiceContainer(),
         registry=ServiceRegistry(),
+        lifecycle=lifecycle,
+        health=HealthService(lifecycle=lifecycle),
     )
 
 
@@ -41,6 +46,15 @@ def test_start_marks_the_application_as_running():
     assert application.is_running is True
 
 
+def test_start_drives_the_lifecycle_to_ready():
+    context = _build_context()
+    application = Application(context=context)
+
+    application.start()
+
+    assert context.lifecycle.state is LifecycleState.READY
+
+
 def test_stop_marks_a_running_application_as_not_running():
     application = Application(context=_build_context())
     application.start()
@@ -48,6 +62,16 @@ def test_stop_marks_a_running_application_as_not_running():
     application.stop()
 
     assert application.is_running is False
+
+
+def test_stop_drives_the_lifecycle_to_stopped():
+    context = _build_context()
+    application = Application(context=context)
+    application.start()
+
+    application.stop()
+
+    assert context.lifecycle.state is LifecycleState.STOPPED
 
 
 def test_start_is_idempotent(capsys):
@@ -73,6 +97,16 @@ def test_stop_before_start_is_a_no_op(capsys):
 
     assert application.is_running is False
     assert captured.err == ""
+
+
+def test_stop_is_idempotent():
+    application = Application(context=_build_context())
+    application.start()
+
+    application.stop()
+    application.stop()
+
+    assert application.is_running is False
 
 
 def test_start_logs_app_name_version_and_environment(capsys):
