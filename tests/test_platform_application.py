@@ -9,18 +9,22 @@ from atlas.platform.container import ServiceContainer
 from atlas.platform.context import ApplicationContext
 from atlas.platform.health import HealthService
 from atlas.platform.lifecycle import Lifecycle, LifecycleState
+from atlas.platform.plugins import PluginLoader
 from atlas.platform.registry import ServiceRegistry
 
 
 def _build_context(settings: Settings | None = None) -> ApplicationContext:
     lifecycle = Lifecycle(logger=logger)
+    container = ServiceContainer()
+    registry = ServiceRegistry()
     return ApplicationContext(
         settings=settings if settings is not None else Settings(_env_file=None),
         logger=logger,
-        container=ServiceContainer(),
-        registry=ServiceRegistry(),
+        container=container,
+        registry=registry,
         lifecycle=lifecycle,
         health=HealthService(lifecycle=lifecycle),
+        plugins=PluginLoader(container, registry, logger),
     )
 
 

@@ -3,20 +3,27 @@
 Per docs/specs/060_PLATFORM_CORE_SPECIFICATION.md Section 15, no component
 other than `Bootstrap` may create Platform services. `Bootstrap.run()` is
 the single place that wires Settings, the logger, the `ServiceContainer`,
-the `ServiceRegistry`, `Lifecycle`, and `HealthService` together into an
-`ApplicationContext`, then returns a ready-to-start `Application`.
+the `ServiceRegistry`, `Lifecycle`, `HealthService`, and `PluginLoader`
+together into an `ApplicationContext`, then returns a ready-to-start (but
+unstarted) `Application`.
 
-Sequence (Section 15): Settings -> Logger -> Registry -> Container ->
-Register Services -> Context -> Application. `Lifecycle` and
-`HealthService` are constructed as part of "Register Services", following
-the same pattern already used for Settings and the logger.
+Sequence (Section 15 / Section 30a): Settings -> Logger -> Registry ->
+Container -> Register Core Services (Lifecycle, HealthService) ->
+Construct Plugin Loader -> Discover Plugins -> Load Plugins -> Context ->
+Application.
 
-Bootstrap does not load trading modules, connect to exchanges, or execute
-strategies (Section 15 — Bootstrap Responsibilities). It also does not
-wire `PluginLoader` into the startup sequence, construct it, or invoke
-plugin discovery/loading — that remains future Runtime Integration work,
-consistent with the scope note in `lifecycle.py`
-and `plugins.py`.
+Bootstrap is the **construction-time orchestrator** only (Section 30a,
+D-009 in 050_DECISION_LOG.md). It discovers and loads plugins
+(DISCOVERED -> LOADED) as part of one-time construction, but it never
+starts plugins, never starts Lifecycle, and never runs anything at
+runtime — that is `Application`'s responsibility (Section 11, Section
+30a). Bootstrap also does not load trading modules, connect to
+exchanges, or execute strategies (Section 15 — Bootstrap
+Responsibilities).
+
+A failure at any step here — including plugin discovery or plugin load —
+is fatal: the existing catch-all below wraps it as `BootstrapError`, so
+`run()` never returns a partially-initialized `Application` (Section 21).
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from atlas.platform.context import ApplicationContext
 from atlas.platform.errors import BootstrapError
 from atlas.platform.health import HealthService
 from atlas.platform.lifecycle import Lifecycle
+from atlas.platform.plugins import PluginLoader
 from atlas.platform.registry import ServiceRegistry
 
 
@@ -63,6 +71,12 @@ class Bootstrap:
                 settings=resolved_settings,
             )
 
+            plugins = self._discover_and_load_plugins(
+                container=container,
+                registry=registry,
+                settings=resolved_settings,
+            )
+
             context = ApplicationContext(
                 settings=resolved_settings,
                 logger=_logger,
@@ -70,6 +84,7 @@ class Bootstrap:
                 registry=registry,
                 lifecycle=lifecycle,
                 health=health,
+                plugins=plugins,
             )
         except Exception as exc:
             raise BootstrapError(f"Platform bootstrap failed: {exc}") from exc
@@ -106,3 +121,31 @@ class Bootstrap:
         registry.register(HealthService)
 
         return lifecycle, health
+
+    @staticmethod
+    def _discover_and_load_plugins(
+        *,
+        container: ServiceContainer,
+        registry: ServiceRegistry,
+        settings: Settings,
+    ) -> PluginLoader:
+        """Construct the Plugin Loader and drive discovery and load.
+
+        Per Section 30a, this only takes plugins from DISCOVERED to
+        LOADED. Starting plugins (LOADED -> STARTED) never happens here —
+        it is exclusively an `Application.start()` responsibility, so
+        that a constructed-but-unstarted `Application` never has running
+        plugins.
+
+        Plugins are loaded in discovery order, so `Application.start()`
+        can later start them in that same, deterministic order.
+        """
+        loader = PluginLoader(
+            container,
+            registry,
+            _logger,
+            package_name=settings.plugins_package,
+        )
+        for name in loader.discover():
+            loader.load(name)
+        return loader

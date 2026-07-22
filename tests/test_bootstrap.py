@@ -9,6 +9,7 @@ from atlas.platform.container import ServiceContainer
 from atlas.platform.errors import BootstrapError
 from atlas.platform.health import HealthService, HealthStatus
 from atlas.platform.lifecycle import Lifecycle, LifecycleState
+from atlas.platform.plugins import PluginLoader
 from atlas.platform.registry import ServiceRegistry
 
 
@@ -160,3 +161,56 @@ def test_two_runs_produce_independent_lifecycles():
     second = Bootstrap().run(settings=Settings(_env_file=None))
 
     assert first.context.lifecycle is not second.context.lifecycle
+
+
+# -- Plugin Loader (Section 30a — Runtime Wiring Contract) -----------------
+
+
+def test_run_produces_a_context_with_a_plugin_loader():
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert isinstance(application.context.plugins, PluginLoader)
+
+
+def test_run_discovers_no_plugins_by_default():
+    """`atlas.plugins` ships empty (Section 18); discovery must not fail
+    just because zero plugins exist (Section 21 — Recoverable)."""
+    application = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert application.context.plugins.discovered_plugins() == []
+
+
+def test_run_uses_settings_plugins_package(monkeypatch):
+    """Bootstrap passes `Settings.plugins_package` through to the
+    constructed `PluginLoader` rather than relying on its hardcoded
+    default (Section 30a — Configuration additions)."""
+    captured: dict[str, object] = {}
+    original_init = PluginLoader.__init__
+
+    def _capturing_init(self: PluginLoader, *args: object, **kwargs: object) -> None:
+        captured["package_name"] = kwargs.get("package_name")
+        original_init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(PluginLoader, "__init__", _capturing_init)
+
+    settings = Settings(_env_file=None, plugins_package="atlas.plugins")
+    Bootstrap().run(settings=settings)
+
+    assert captured["package_name"] == "atlas.plugins"
+
+
+def test_run_wraps_plugin_discovery_failure_as_bootstrap_error():
+    """An unimportable plugins root is fatal at construction time and
+    must never yield a partially-initialized Application (Section 21 —
+    Startup Abort Rules)."""
+    settings = Settings(_env_file=None, plugins_package="does_not_exist_at_all_xyz")
+
+    with pytest.raises(BootstrapError):
+        Bootstrap().run(settings=settings)
+
+
+def test_two_runs_produce_independent_plugin_loaders():
+    first = Bootstrap().run(settings=Settings(_env_file=None))
+    second = Bootstrap().run(settings=Settings(_env_file=None))
+
+    assert first.context.plugins is not second.context.plugins
