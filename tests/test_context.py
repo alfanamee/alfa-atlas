@@ -10,18 +10,22 @@ from atlas.platform.container import ServiceContainer
 from atlas.platform.context import ApplicationContext
 from atlas.platform.health import HealthService
 from atlas.platform.lifecycle import Lifecycle
+from atlas.platform.plugins import PluginLoader
 from atlas.platform.registry import ServiceRegistry
 
 
 def _build_context() -> ApplicationContext:
     lifecycle = Lifecycle(logger=logger)
+    container = ServiceContainer()
+    registry = ServiceRegistry()
     return ApplicationContext(
         settings=Settings(_env_file=None),
         logger=logger,
-        container=ServiceContainer(),
-        registry=ServiceRegistry(),
+        container=container,
+        registry=registry,
         lifecycle=lifecycle,
         health=HealthService(lifecycle=lifecycle),
+        plugins=PluginLoader(container, registry, logger),
     )
 
 
@@ -34,6 +38,7 @@ def test_context_exposes_required_services():
     assert isinstance(context.registry, ServiceRegistry)
     assert isinstance(context.lifecycle, Lifecycle)
     assert isinstance(context.health, HealthService)
+    assert isinstance(context.plugins, PluginLoader)
 
 
 def test_context_is_immutable_after_initialization():
@@ -64,3 +69,4 @@ def test_two_contexts_hold_independent_services():
     assert first.registry is not second.registry
     assert first.lifecycle is not second.lifecycle
     assert first.health is not second.health
+    assert first.plugins is not second.plugins

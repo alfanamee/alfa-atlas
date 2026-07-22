@@ -1,89 +1,106 @@
-# PR #8 — Specification Freeze Manifest
+# PR #8B — Runtime Integration Implementation Manifest
 
 ## Summary
 
-- **PR number:** PR #8 (Specification Freeze — precedes Runtime Integration Implementation)
-- **Short description:** Applies the architectural decisions agreed during the PR #8 Definition of Ready review to the Platform Specification and Decision Log. Resolves the Runtime Ownership inconsistency between §7/§8/§19, introduces the Runtime Wiring Contract (§30a), extends the Testing Strategy with a Runtime Integration section, updates Error Handling categories for plugin failure semantics, resolves the pre-existing §23 completeness gap (HealthService/ServiceRegistry/PluginLoader), and records the decision as D-009.
-- **Completion status:** Specification-only. No source code, tests, or implementation are included or affected.
+- **PR number:** PR #8B (Runtime Integration Implementation)
+- **Short description:** Implements Runtime Integration exactly as defined by `docs/specs/060_PLATFORM_CORE_SPECIFICATION.md` §30a (Runtime Wiring Contract) and ADR D-009. `Bootstrap` now constructs a `PluginLoader` and drives plugin discovery and load (DISCOVERED → LOADED) as part of one-time construction. `Application` now drives plugin start and stop (LOADED → STARTED → STOPPED) around its existing `Lifecycle.start()`/`stop()` calls. `Lifecycle` itself is untouched — it still takes no dependency on `PluginLoader`, per the frozen architecture.
+- **Completion status:** Complete. All required behavior, error handling, and tests implemented per the frozen specification. No architectural decisions were introduced; none were needed.
+- **Inconsistencies found:** None that blocked implementation. One pre-existing, out-of-scope observation is noted at the end of this manifest.
 
 ## File Inventory
 
 **MODIFIED**
 
-- `docs/specs/060_PLATFORM_CORE_SPECIFICATION.md` — version 0.2 → 0.3
-- `docs/050_DECISION_LOG.md` — version 1.0 → 1.1
+- `src/atlas/infrastructure/config.py` — `Settings` gains `plugins_package: str = "atlas.plugins"`
+- `src/atlas/platform/context.py` — `ApplicationContext` gains `plugins: PluginLoader`
+- `src/atlas/platform/bootstrap.py` — constructs `PluginLoader`; discovers and loads plugins during construction
+- `src/atlas/platform/application.py` — `start()`/`stop()` now drive `PluginLoader` around `Lifecycle`
+- `src/atlas/platform/__init__.py` — docstring updated; no longer describes Runtime Integration as pending future work
+- `.env.example` — documents the new `ATLAS_PLUGINS_PACKAGE` variable
+- `tests/test_context.py` — `_build_context()` helper updated to include `plugins`
+- `tests/test_platform_application.py` — `_build_context()` helper updated to include `plugins`
+- `tests/test_bootstrap.py` — added Plugin Loader construction/discovery/configuration/failure coverage
+- `tests/test_config.py` — added `plugins_package` default/override coverage
 
-**NOT MODIFIED (reviewed for consistency, no change required)**
+**NEW**
 
-- `docs/000_PROJECT_MANIFESTO.md`
-- `docs/010_ARCHITECTURE.md` — its "Runtime Lifecycle" diagram already models `Load Plugins` as a step before `Ready`, independent of `Lifecycle`'s internal state naming, so it was already consistent with the adopted decision. No edit needed.
-- `docs/020_DOMAIN_MODEL.md`
-- `docs/030_ROADMAP.md`
-- `docs/040_ENGINEERING_HANDBOOK.md`
+- `tests/test_runtime_integration.py` — full end-to-end Runtime Integration suite (see Testing below)
 
-**NOT INCLUDED (out of scope for this freeze, per instructions)**
+**NOT MODIFIED**
 
-- `src/atlas/**` — no production source code changes
-- `tests/**` — no test changes
-- Any implementation of Runtime Integration itself
+- `src/atlas/platform/lifecycle.py` — unchanged, as required: no dependency on `PluginLoader` was added
+- `src/atlas/platform/plugins.py` — unchanged: `PluginLoader` needed no changes to be driven by `Bootstrap`/`Application`
+- `src/atlas/platform/interfaces.py`, `container.py`, `registry.py`, `errors.py`, `health.py` — unchanged
+- `tests/test_plugins.py`, `test_container.py`, `test_registry.py`, `test_lifecycle.py`, `test_health.py`, `test_application.py` — unchanged; all continue to pass
 
-## Itemized Changes — `060_PLATFORM_CORE_SPECIFICATION.md`
+## Behavior Implemented (per §30a)
 
-| Section | Change | Rationale |
-|---|---|---|
-| Header | Version 0.2 → 0.3, Last Updated → 2026-07-22 | Reflects this amendment |
-| §5 Platform Overview | Redrawn to show `Application` as runtime orchestrator and `Bootstrap` as construction-time orchestrator, with `PluginLoader`/`Lifecycle` as Bootstrap's siblings | Makes the ownership decision visible at the top of the document, not just buried in §30a |
-| §6 Component Responsibilities | Reworded `Application`, `Bootstrap`, `Lifecycle`, `Plugin Loader` rows | Table previously implied `Lifecycle` "coordinates state" without excluding plugins, and didn't distinguish Bootstrap's construction-time role from Application's runtime role |
-| §7 Startup Sequence | Flowchart expanded to show `Bootstrap.run()` vs `Application.start()` phases explicitly, including discover/load/start-plugins steps | Previous diagram's single "Load Plugins" box was the direct source of the §7-vs-§19 ambiguity |
-| §8 Shutdown Sequence | Flowchart annotated with `Application.stop()` ownership and reverse-discovery-order note | Same reason as §7; also documents why "Stop Plugins" precedes "Stop Lifecycle" rather than following naive LIFO |
-| §9 Platform States | Added one sentence: this state machine belongs to Lifecycle alone | Directly closes the §19 ambiguity at the point the diagram is defined |
-| §11 Application | Responsibilities list expanded to include starting/stopping plugins; Public Interface gained `is_running` (already implemented in PR #7 code but missing from this table) | Application is now explicitly the runtime orchestrator for both Lifecycle and PluginLoader |
-| §12 Application Context | Added `plugins: PluginLoader` to Responsibilities and Public Interface | Required by the Runtime Wiring Contract |
-| §15 Bootstrap | Bootstrap Sequence and Bootstrap Responsibilities updated to include Plugin Loader construction, discovery, and load; explicit "Bootstrap shall not start plugins" added | Bootstrap is now explicitly construction-time-only |
-| §16 Dependency Rules | Added allowed edges `Bootstrap → PluginLoader`, `Application → PluginLoader`, `Bootstrap → Lifecycle`; added forbidden edge `Lifecycle → PluginLoader` | Makes the ownership decision enforceable as an explicit rule, not just prose |
-| §18 Plugin System | Plugin Lifecycle and Plugin Loading Order sections annotated with which component (Bootstrap vs Application) drives which transition | Removes the "future Runtime Integration work" placeholder language now that the work is specified |
-| §19 Lifecycle Management | Removed "coordinate plugins" from Responsibilities; added explicit "Lifecycle shall not own or reference the Plugin Loader"; added a note superseding the earlier draft and referencing D-009 | This is the core fix for the identified inconsistency |
-| §20 Health Monitoring | Added note explaining why `HealthStatus.FAILED` remains unreachable, cross-referencing §21 | Answers the DoR's failure-semantics question directly at the point FAILED is defined |
-| §21 Error Handling | Categories table updated: "plugin load failure" moved Recoverable → Fatal; "missing optional plugin" narrowed to mean absence from discovery only; added new "Startup Abort Rules" subsection | Resolves the DoR's flagged ambiguity between Fail Fast (§26) and the previous "plugin load failure is recoverable" classification |
-| §23 Public Interfaces | Added `PluginLoader` subsection (previously entirely absent); added `Service Registry` subsection; updated `ApplicationContext` stub to include `plugins`; removed the stale "recorded follow-up, not part of this revision" note about the HealthService/ServiceRegistry gap | Resolves the pre-existing completeness gap noted in the PR #7 manifest, batched with this revision as planned |
-| §24 Directory Layout | Added `tests/test_runtime_integration.py` to the expected test file list | Matches new §25 subsection |
-| §25 Testing Strategy | Added full "Runtime Integration" subsection | Directly fulfils the DoR's testing-requirements gap |
-| §28 Acceptance Criteria | Startup transcript updated to show discover/load/start-plugins as distinct checkmarked steps; Shutdown criteria updated to state plugins stop before Lifecycle stops | Keeps the acceptance criteria consistent with §7/§8/§30a |
-| §30 Implementation Order | Added one sentence confirming PR #8's scope is now fully defined by §30a and §25 | Explicit signal that no open questions remain |
-| **New §30a Runtime Wiring Contract** | New section: ownership diagram, construction sequence, runtime start sequence, runtime stop sequence, ApplicationContext additions, configuration additions, dependency-rule summary | This is the single authoritative implementation contract requested by the DoR; consolidates what would otherwise be scattered across §7, §8, §11, §12, §15, §16, §18 |
-| §31 Definition of Done | Updated bullet list to reference plugin start/stop and Runtime Integration tests explicitly | Keeps Definition of Done consistent with the new §30a |
+**Construction (`Bootstrap.run()`)**
 
-## Itemized Changes — `050_DECISION_LOG.md`
+1. Load `Settings`, configure logging, create `ServiceRegistry`/`ServiceContainer` (unchanged)
+2. Register core services: `Settings`, logger, `Lifecycle`, `HealthService` (unchanged)
+3. Construct `PluginLoader(container, registry, logger, package_name=settings.plugins_package)`
+4. `PluginLoader.discover()`, then `PluginLoader.load(name)` for each discovered plugin, in discovery order
+5. Construct `ApplicationContext`, now including `plugins`
+6. Return the unstarted `Application`
 
-| Section | Change | Rationale |
-|---|---|---|
-| Header | Version 1.0 → 1.1, Last Updated → 2026-07-22 | Reflects the new entry |
-| Decision Register | Added **D-009: Runtime Integration Ownership: Bootstrap and Application Orchestrate, Lifecycle Stays Pure**, with Context, Decision, Alternatives Considered, Rationale, and Consequences | Records the architectural decision permanently, per the Handbook's Decision Log guidelines ("record a decision when it changes architecture") |
+Steps 3–4 run inside `Bootstrap.run()`'s existing `try`/`except Exception` block — no new exception handling was added, since a discovery or load failure was already guaranteed to surface as `BootstrapError` by the pre-existing catch-all.
 
-## Internal Consistency Review
+**Runtime start (`Application.start()`)**
 
-The following cross-document checks were performed before finalizing this freeze:
+1. No-op if already running (unchanged)
+2. Start every discovered plugin, in discovery order (`PluginLoader.start(name)`)
+3. Log startup banner (unchanged)
+4. `Lifecycle.start()`
 
-| Check | Result |
+If step 2 raises, step 4 is never reached — `PluginError` propagates unwrapped to the caller, and `Lifecycle.state` stays `CREATED`.
+
+**Runtime stop (`Application.stop()`)**
+
+1. No-op if not running (unchanged)
+2. Stop every discovered plugin, in **reverse** discovery order (`PluginLoader.stop(name)`)
+3. `Lifecycle.stop()`
+4. Log "Platform stopped" (unchanged)
+
+## Error Handling (per §21)
+
+- No new exception type was introduced. `PluginError` (already `PlatformError`) covers both load-time and runtime plugin failures, exactly as specified.
+- Plugin discovery/load failures during `Bootstrap.run()` are wrapped as `BootstrapError` by the existing catch-all — confirmed by `test_bootstrap_wraps_plugin_discovery_failure_as_bootstrap_error` and `test_bootstrap_wraps_plugin_load_contract_violation_as_bootstrap_error`.
+- Plugin `start()` failures during `Application.start()` propagate `PluginError` unwrapped, and leave `Lifecycle.state` at `CREATED` / `HealthService.status()` at `NOT_STARTED` — confirmed by `test_plugin_start_failure_propagates_and_lifecycle_never_starts`.
+- `HealthStatus.FAILED` was **not** introduced. Nothing in this implementation required it: a start failure is observable directly as a raised exception at the call site, and `NOT_STARTED` remains an accurate description of `Lifecycle` never having left `CREATED`.
+
+## Testing
+
+`tests/test_runtime_integration.py` exercises `Bootstrap.run()` and `Application.start()`/`stop()` together against plugin packages synthesized on disk for each test (via `Settings.plugins_package` pointing at a temporary root), mirroring the approach `test_plugins.py` already used for `PluginLoader` in isolation. Coverage, matching the required list:
+
+| Requirement | Test(s) |
 |---|---|
-| §7 Startup Sequence vs §19 Lifecycle Responsibilities | **Resolved.** §19 no longer claims plugin coordination; §7 now shows the Bootstrap/Application phase split explicitly. |
-| §8 Shutdown Sequence vs §19 Lifecycle Responsibilities | **Resolved.** Same fix; §8 additionally annotated to explain the plugins-before-lifecycle ordering, which was correct in the original spec but previously unexplained. |
-| §19 (Lifecycle) vs `010_ARCHITECTURE.md` Runtime Lifecycle diagram | **Confirmed consistent**, no change needed — the architecture diagram already modeled plugin loading outside Lifecycle's concern. |
-| §16 Dependency Rules vs §19 Lifecycle Responsibilities | **Resolved.** §16 now explicitly forbids `Lifecycle → PluginLoader` and explicitly allows `Bootstrap → PluginLoader` and `Application → PluginLoader`, matching §19's amended text. |
-| §12 ApplicationContext vs §23 Public Interfaces | **Resolved.** Both now list `plugins: PluginLoader` identically. |
-| §18 Plugin Lifecycle vs §30a Runtime Wiring Contract | **Confirmed consistent.** §18's DISCOVERED→LOADED→STARTED→STOPPED states map onto §30a's Bootstrap (discover/load) and Application (start/stop) phases with no gaps or overlaps. |
-| §21 Error Handling vs §26 Fail Fast | **Resolved.** "Plugin load failure" reclassified from Recoverable to Fatal, removing the prior tension with Fail Fast. |
-| §20 HealthStatus.FAILED vs §21 Startup Abort Rules | **Resolved, deliberately left unreachable.** §21's new Startup Abort Rules explain why a plugin failure surfaces as a propagated exception rather than a persisted `FAILED` status, so no contradiction remains between "FAILED is defined" and "FAILED is never set." |
-| §23 Public Interfaces vs implemented code (`ApplicationContext`, `Lifecycle`) | **Resolved.** The stale "recorded follow-up" note about HealthService/ServiceRegistry is removed; both now have subsections. `PluginLoader` added for the first time, matching its new role in `ApplicationContext`. |
-| §25 Testing Strategy vs §30a Runtime Wiring Contract | **Confirmed consistent.** Every ordering and failure-propagation rule stated in §30a has a corresponding verification bullet in the new §25 Runtime Integration subsection. |
-| §30 Implementation Order vs §30a | **Confirmed consistent.** §30's PR #8 scope line now points to §30a as its definition. |
+| Bootstrap.run() | `test_bootstrap_discovers_and_loads_plugins`, `test_bootstrap_never_starts_plugins`, `test_bootstrap_succeeds_with_zero_plugins` |
+| Plugin discovery | `test_bootstrap_discovers_and_loads_plugins`, `test_bootstrap_wraps_plugin_discovery_failure_as_bootstrap_error` |
+| Plugin loading | `test_bootstrap_discovers_and_loads_plugins`, `test_bootstrap_wraps_plugin_load_contract_violation_as_bootstrap_error` |
+| Plugin startup | `test_start_transitions_plugins_to_started` |
+| Lifecycle transition | `test_start_reaches_lifecycle_ready_only_after_plugins_are_started`, `test_health_is_ready_only_after_start` |
+| Graceful shutdown | `test_stop_transitions_plugins_to_stopped_in_reverse_discovery_order`, `test_full_start_stop_cycle_with_multiple_plugins` |
+| Failure propagation | `test_plugin_start_failure_propagates_and_lifecycle_never_starts`, `test_plugin_start_failure_does_not_start_lifecycle_even_with_other_plugins` |
+| Startup ordering | `test_start_reaches_lifecycle_ready_only_after_plugins_are_started` (plugin starts strictly precede `lifecycle:start` in a shared call-order log) |
+| Shutdown ordering | `test_stop_transitions_plugins_to_stopped_in_reverse_discovery_order` (reverse-order plugin stops strictly precede `lifecycle:stop`) |
+| Idempotency | `test_start_twice_does_not_start_plugins_twice`, `test_stop_twice_does_not_stop_plugins_twice`, `test_stop_before_start_does_not_touch_plugins` |
 
-No unresolved contradictions remain between Architecture, Platform Specification, Decision Log, Startup Sequence, Shutdown Sequence, Lifecycle, Plugin System, Dependency Rules, or Testing Strategy.
+`tests/test_bootstrap.py` and `tests/test_config.py` gained additional narrower unit-level coverage of the same construction-time behavior (Plugin Loader presence on the context, `plugins_package` being passed through, zero-plugin default) alongside the full integration suite.
 
-## Validation Note
+## Validation
 
-This is a documentation-only deliverable. No `ruff`, `mypy`, or `pytest` commands apply, since no source code or tests were changed. The next milestone (PR #8 — Runtime Integration Implementation) should validate the amended specification against those tools once code is written to match §30a.
+Executed against a full reconstruction of the repository in an isolated sandbox (Python 3.12.3), assembled from every source and test file visible in project knowledge, since this session does not have direct access to the actual repository. This mirrors the same caveat the PR #7 manifest carried.
 
-## Completion Statement
+| Command | Result |
+|---|---|
+| `ruff check .` (on modified/new files) | Passed — `All checks passed!` |
+| `ruff format --check .` (on modified/new files) | Passed — all 9 modified/new files already formatted |
+| `mypy --strict src` | Passed — `Success: no issues found in 21 source files` |
+| `pytest` (full suite, 141 tests) | Passed — `141 passed`; 100% line/branch coverage on every file in the Modified/New inventory above (`context.py`, `bootstrap.py`, `application.py` each report 100%) |
 
-Per the Specification Freeze objective: Runtime Integration Implementation can begin immediately after this archive is merged, with no unresolved architectural decisions. §30a is the single source of truth for construction order, runtime start/stop order, `ApplicationContext` shape, configuration additions, and dependency rules. §25's Runtime Integration subsection defines the acceptance tests for that implementation. §21 defines fatal vs. recoverable plugin failure handling without introducing `HealthStatus.FAILED`. D-009 records why.
+**Note on provenance:** as with PR #7, these results come from a reconstructed sandbox, not the live repository. Please re-run the four `uv run` commands from the task against the real repository as the authoritative check before merging. Three files *not* included in this deliverable (`container.py`, `lifecycle.py`, `plugins.py` — all unmodified) showed cosmetic `ruff format` differences in the sandbox reconstruction traceable to a line-length setting in this session's approximated `pyproject.toml`, not to any change in those files; they are unmodified and excluded from this archive, so this has no bearing on the actual repository's formatting state.
+
+## Observation (not fixed, out of scope)
+
+While reconstructing the repository for validation, `src/atlas/main.py` was found to still construct and start the legacy `atlas.application.application.Application` (the pre-Platform-Core bootstrap from milestone M0/M1), not `atlas.platform.bootstrap.Bootstrap` / `atlas.platform.application.Application`. The two `Application` classes are unrelated, and the process entry point (`python -m atlas` / the `atlas` console script) does not currently exercise Runtime Integration, Lifecycle, Health, or Plugin Loading at all. This predates PR #8 and is not something Runtime Integration introduced or was asked to fix — the task scope is Bootstrap/Application within `atlas.platform` only, and `main.py` is not named in §30a or the required behavior list. Reported here rather than silently fixed, per the instruction to report specification/implementation inconsistencies rather than invent solutions. Wiring `main.py` to the Platform Core looks like it belongs to a future, separately-approved milestone.

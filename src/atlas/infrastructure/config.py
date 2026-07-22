@@ -36,9 +36,9 @@ class Environment(StrEnum):
 class Settings(BaseSettings):
     """Application-wide settings.
 
-    Kept intentionally minimal for Release 0.2. New settings should be
-    added here as flat, well-typed fields rather than nested ad-hoc
-    dictionaries, so validation and documentation stay centralized.
+    New settings should be added here as flat, well-typed fields rather
+    than nested ad-hoc dictionaries, so validation and documentation stay
+    centralized.
     """
 
     model_config = SettingsConfigDict(
@@ -51,6 +51,17 @@ class Settings(BaseSettings):
     app_name: str = "ALFA ATLAS"
     version: str = "0.2.0"
     environment: Environment = Environment.DEVELOPMENT
+
+    plugins_package: str = "atlas.plugins"
+    """The importable package `PluginLoader` discovers plugins under.
+
+    Per docs/specs/060_PLATFORM_CORE_SPECIFICATION.md Section 30a (Runtime
+    Wiring Contract), this replaces `PluginLoader`'s constructor default
+    as the source of truth for the plugins root, so the location is
+    configuration rather than hardcoded (Manifesto — "Configuration over
+    hardcoding"). `Bootstrap` passes this value explicitly when
+    constructing `PluginLoader`.
+    """
 
 
 @lru_cache

@@ -77,3 +77,28 @@ def test_get_settings_is_cached():
     second = get_settings()
 
     assert first is second
+
+
+# -- plugins_package (Section 30a — Runtime Wiring Contract) ---------------
+
+
+def test_default_plugins_package_is_atlas_plugins(monkeypatch):
+    monkeypatch.delenv("ATLAS_PLUGINS_PACKAGE", raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.plugins_package == "atlas.plugins"
+
+
+def test_plugins_package_is_overridable_via_env_var(monkeypatch):
+    monkeypatch.setenv("ATLAS_PLUGINS_PACKAGE", "some.other.plugins")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.plugins_package == "some.other.plugins"
+
+
+def test_plugins_package_is_overridable_via_constructor():
+    settings = Settings(_env_file=None, plugins_package="custom.plugins")
+
+    assert settings.plugins_package == "custom.plugins"
