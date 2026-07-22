@@ -6,7 +6,7 @@
 
 **Status:** Draft
 
-**Version:** 0.2
+**Version:** 0.3
 
 **Owner:** Architecture
 
@@ -14,7 +14,7 @@
 - Founder
 - CTO
 
-**Last Updated:** 2026-07-20
+**Last Updated:** 2026-07-22
 
 **Related Documents**
 
@@ -151,15 +151,15 @@ Future integrations should be adapters rather than architectural requirements.
 The Platform Core consists of the following components.
 
 ```
-Application
+Application (runtime orchestrator)
 │
-├── Bootstrap
-├── Context
-├── Container
-├── Registry
-├── Lifecycle
-├── Plugin Loader
-├── Health
+├── Bootstrap (construction-time orchestrator)
+│     ├── Context
+│     ├── Container
+│     ├── Registry
+│     ├── Lifecycle
+│     ├── Plugin Loader
+│     └── Health
 └── Logging
 ```
 
@@ -167,19 +167,25 @@ Each component owns a single responsibility.
 
 Components communicate through explicit interfaces.
 
+`Application` and `Bootstrap` are the only two components with an
+orchestration responsibility, and they own different phases: `Bootstrap`
+orchestrates one-time construction of the object graph; `Application`
+orchestrates runtime start/stop of that already-constructed graph. See
+§30a (Runtime Wiring Contract) for the full division of responsibility.
+
 ---
 
 # 6. Component Responsibilities
 
 | Component | Responsibility |
 |------------|----------------|
-| Application | Coordinates startup and shutdown |
-| Bootstrap | Initializes platform services |
+| Application | Runtime orchestrator: drives start()/stop() over an already-constructed graph, including Lifecycle and Plugin Loader |
+| Bootstrap | Construction-time orchestrator: builds the object graph exactly once, including discovering and loading (not starting) plugins |
 | Context | Stores shared runtime objects |
 | Container | Resolves dependencies |
 | Registry | Tracks registered services |
-| Lifecycle | Coordinates application state |
-| Plugin Loader | Discovers and starts plugins |
+| Lifecycle | Pure state machine coordinating Platform runtime state; owns no other component |
+| Plugin Loader | Discovers, loads, starts, and stops plugins, driven by Bootstrap (discover/load) and Application (start/stop) |
 | Health | Reports platform health |
 | Logging | Centralized logging |
 
@@ -187,59 +193,65 @@ Components communicate through explicit interfaces.
 
 # 7. Startup Sequence
 
-The startup sequence is fixed.
+The startup sequence is fixed and spans two phases owned by two different
+components: construction (`Bootstrap.run()`) and runtime start
+(`Application.start()`). See §30a for the authoritative, implementation-level
+version of this sequence.
 
 ```mermaid
 flowchart TD
 
-A[main]
-
---> B[Load Configuration]
-
---> C[Create Logger]
-
---> D[Create Application Context]
-
---> E[Create Service Container]
-
---> F[Register Core Services]
-
---> G[Load Plugins]
-
---> H[Start Lifecycle]
-
---> I[Application Ready]
+A[main] --> B[Bootstrap.run: Load Configuration]
+B --> C[Bootstrap.run: Create Logger]
+C --> D[Bootstrap.run: Create Registry]
+D --> E[Bootstrap.run: Create Service Container]
+E --> F[Bootstrap.run: Register Core Services incl. Lifecycle, Health]
+F --> G[Bootstrap.run: Construct Plugin Loader]
+G --> H[Bootstrap.run: Discover Plugins]
+H --> I[Bootstrap.run: Load Plugins]
+I --> J[Bootstrap.run: Create Application Context incl. Plugin Loader]
+J --> K[Bootstrap.run: Return unstarted Application]
+K --> L[Application.start: Start Plugins]
+L --> M[Application.start: Start Lifecycle]
+M --> N[Application Ready]
 ```
 
 Every startup must follow this sequence.
 
 No plugin may load before the Service Container exists.
 
+No plugin may start before it has been loaded.
+
+`Lifecycle` reaches `READY` only after all loaded plugins have been
+started, so `LifecycleState.READY` means the Platform *and* every plugin
+are operational.
+
 ---
 
 # 8. Shutdown Sequence
 
-Shutdown occurs in reverse order.
+Shutdown occurs across the same two phases, owned by `Application.stop()`
+first and then process-level teardown.
 
 ```mermaid
 flowchart TD
 
-A[Shutdown Requested]
-
---> B[Stop Plugins]
-
---> C[Stop Lifecycle]
-
---> D[Release Services]
-
---> E[Flush Logs]
-
---> F[Application Stopped]
+A[Shutdown Requested] --> B[Application.stop: Stop Plugins in reverse discovery order]
+B --> C[Application.stop: Stop Lifecycle]
+C --> D[Release Services]
+D --> E[Flush Logs]
+E --> F[Application Stopped]
 ```
 
 Shutdown should be graceful.
 
 No component should terminate abruptly.
+
+Plugins are stopped before `Lifecycle` transitions to `STOPPED`, and in the
+reverse of their discovery order, so that business-facing plugins are torn
+down while platform infrastructure (`Lifecycle`, `Logger`, `Container`) is
+still available to them. See §30a for rationale and the full ordering
+contract.
 
 ---
 
@@ -266,6 +278,9 @@ STOPPED --> [*]
 Only valid transitions are permitted.
 
 State changes should always be logged.
+
+This state machine belongs to `Lifecycle` alone. `Lifecycle` has no
+awareness of plugins; see §19.
 
 ---
 
@@ -311,21 +326,23 @@ Large utility modules should be avoided.
 
 The Application is the root object of the Platform.
 
-Its responsibility is orchestration.
+Its responsibility is runtime orchestration: starting and stopping an
+already-constructed object graph.
 
 The Application does not implement business logic.
 
-It coordinates platform services.
+The Application does not construct Platform services — that is
+`Bootstrap`'s responsibility (§15, §17).
 
 ---
 
 ## Responsibilities
 
-- start platform
-- stop platform
+- start platform (Lifecycle + Plugin Loader)
+- stop platform (Lifecycle + Plugin Loader)
 - own ApplicationContext
-- own Lifecycle
-- coordinate Bootstrap
+- start loaded plugins, in discovery order, before Lifecycle reaches READY
+- stop started plugins, in reverse discovery order, before Lifecycle reaches STOPPED
 - expose runtime state
 
 ---
@@ -343,6 +360,10 @@ class Application:
 
     @property
     def context(self) -> ApplicationContext:
+        ...
+
+    @property
+    def is_running(self) -> bool:
         ...
 ```
 
@@ -372,6 +393,7 @@ ApplicationContext owns:
 - ServiceRegistry
 - Lifecycle
 - HealthService
+- Plugin Loader
 
 No business objects shall be stored here.
 
@@ -393,9 +415,15 @@ class ApplicationContext:
     lifecycle: Lifecycle
 
     health: HealthService
+
+    plugins: PluginLoader
 ```
 
 The context should be immutable after initialization.
+
+`plugins` is populated by `Bootstrap` in the same way `lifecycle` and
+`health` are populated — constructed once, before the frozen context is
+built, and never reassigned afterward.
 
 ---
 
@@ -603,6 +631,11 @@ Bootstrap is responsible for constructing the Platform.
 
 No other component may create Platform services.
 
+Bootstrap is the **construction-time orchestrator**: it runs exactly once,
+builds the object graph, and returns an unstarted `Application`. It never
+starts or stops anything at runtime — that is `Application`'s
+responsibility (§11, §30a).
+
 ---
 
 ## Bootstrap Sequence
@@ -624,15 +657,27 @@ Create Container
 
 ↓
 
-Register Services
+Register Core Services (Lifecycle, HealthService)
 
 ↓
 
-Create Context
+Construct Plugin Loader
 
 ↓
 
-Return Application
+Discover Plugins
+
+↓
+
+Load Plugins
+
+↓
+
+Create Context (including Plugin Loader)
+
+↓
+
+Return unstarted Application
 ```
 
 ---
@@ -645,14 +690,22 @@ Bootstrap shall:
 - initialize logging
 - create platform services
 - register services
+- construct the Plugin Loader
+- discover plugins
+- load discovered plugins (DISCOVERED → LOADED only; never STARTED)
 - construct ApplicationContext
-- return a fully initialized Application
+- return a fully constructed, unstarted Application
 
 Bootstrap shall not:
 
 - load trading modules
 - connect to exchanges
 - execute strategies
+- start plugins (LOADED → STARTED is an `Application.start()` responsibility)
+- start Lifecycle
+
+A failure at any Bootstrap step — including plugin discovery or plugin
+load — is fatal and raises `BootstrapError`, consistent with §21.
 
 ---
 
@@ -686,6 +739,46 @@ Application
 Lifecycle
 ```
 
+Allowed
+
+```text
+Application
+
+↓
+
+Plugin Loader
+```
+
+Allowed
+
+```text
+Bootstrap
+
+↓
+
+Plugin Loader
+```
+
+Allowed
+
+```text
+Bootstrap
+
+↓
+
+Lifecycle
+```
+
+Forbidden
+
+```text
+Lifecycle
+
+↓
+
+Plugin Loader
+```
+
 Forbidden
 
 ```text
@@ -715,6 +808,11 @@ Infrastructure
 
 Application
 ```
+
+`Lifecycle` must not hold, construct, or call any method on `PluginLoader`.
+Plugin coordination at runtime is an `Application` responsibility; plugin
+coordination at construction time is a `Bootstrap` responsibility. See D-009
+in 050_DECISION_LOG.md.
 
 All dependencies shall follow Architecture Layering defined in
 010_ARCHITECTURE.md.
@@ -790,6 +888,9 @@ plugins/
 
 Each immediate child package represents one plugin.
 
+The plugins root package is configurable via `Settings.plugins_package`
+(default `"atlas.plugins"`); see §30a.
+
 Example
 
 ```
@@ -849,6 +950,9 @@ STOPPED
 
 Plugins may never transition directly from DISCOVERED to STOPPED.
 
+`Bootstrap` drives DISCOVERED → LOADED, during construction. `Application`
+drives LOADED → STARTED and STARTED → STOPPED, at runtime. See §30a.
+
 ---
 
 ## Plugin Registration
@@ -870,7 +974,8 @@ Registration occurs only once.
 
 ## Plugin Loading Order
 
-Plugins load after the Platform has been initialized.
+Plugins load after the Platform's Container and Registry have been
+initialized, and before ApplicationContext is constructed.
 
 Required order
 
@@ -891,15 +996,19 @@ Registry
 
 ↓
 
+Plugin Discovery
+
+↓
+
+Plugin Load
+
+↓
+
 Context
 
 ↓
 
-Plugins
-
-↓
-
-Ready
+Application (unstarted)
 ```
 
 Plugins must never load before the Container exists.
@@ -940,9 +1049,9 @@ Plugin
 
 ## Purpose
 
-Lifecycle coordinates application execution.
+Lifecycle coordinates application runtime state.
 
-It owns the runtime state of the Platform.
+It owns the runtime state of the Platform, and nothing else.
 
 ---
 
@@ -950,9 +1059,8 @@ It owns the runtime state of the Platform.
 
 Lifecycle shall:
 
-- start services
-- stop services
-- coordinate plugins
+- start (transition CREATED → STARTING → READY)
+- stop (transition READY → STOPPING → STOPPED)
 - expose current state
 
 Lifecycle shall not:
@@ -960,6 +1068,19 @@ Lifecycle shall not:
 - execute business logic
 - own configuration
 - resolve dependencies
+- own or reference the Plugin Loader
+- coordinate plugins in any way
+
+Plugin coordination — starting and stopping plugins — is owned entirely by
+`Application`, sequenced around calls to `Lifecycle.start()`/`stop()`. See
+§11 and §30a. `Lifecycle` is a pure state machine: its correctness can be
+verified without any knowledge of what the Platform happens to load.
+
+This supersedes an earlier draft of this section, which listed "coordinate
+plugins" as a Lifecycle responsibility. That wording conflicted with §7,
+§8, and 010_ARCHITECTURE.md's Runtime Lifecycle diagram, all of which
+already modeled plugin loading as a step alongside, not inside, Lifecycle's
+own transitions. See D-009 in 050_DECISION_LOG.md.
 
 ---
 
@@ -1000,6 +1121,9 @@ class Lifecycle:
     def state(self) -> LifecycleState:
         ...
 ```
+
+This interface takes no `PluginLoader` (or any other orchestration-target)
+dependency, and none shall be added.
 
 ---
 
@@ -1085,6 +1209,14 @@ class HealthStatus(Enum):
     FAILED = "failed"
 ```
 
+`FAILED` remains reserved but unreachable for this milestone. See §21 for
+the reasoning: a plugin-start failure surfaces as a raised exception out of
+`Application.start()`, with `Lifecycle` remaining in `CREATED`
+(`HealthStatus.NOT_STARTED`), rather than as a persisted health value.
+Reintroducing `FAILED` as reachable is deferred until a future consumer
+needs to observe failure state *after* the raising call has already
+returned to its caller.
+
 ---
 
 ## Public Interface
@@ -1128,14 +1260,15 @@ means
 
 - configuration loaded
 - container initialized
+- plugins loaded and started
 - lifecycle started
-- plugins loaded
 
 FAILED
 
 means
 
-Platform initialization could not complete.
+Platform initialization could not complete. Currently unreachable; see
+above.
 
 ---
 
@@ -1153,9 +1286,8 @@ Silent failures are prohibited.
 
 Recoverable
 
-- plugin load failure
 - optional configuration
-- missing optional plugin
+- plugin simply absent from discovery (zero plugins found is not a failure)
 
 Fatal
 
@@ -1163,6 +1295,14 @@ Fatal
 - duplicate service registration
 - missing required service
 - bootstrap failure
+- plugin contract violation or load failure for a discovered plugin
+- plugin `start()` failure
+
+A plugin package that is *absent* from discovery is not an error — §18
+already treats zero plugins as valid. A plugin package that *is*
+discovered but fails to load (contract violation) or fails to start (an
+exception from its own `start()`) is always fatal: continuing with a
+half-loaded or half-started plugin would violate Fail Fast (§26).
 
 ---
 
@@ -1183,6 +1323,28 @@ PlatformError
 ```
 
 All Platform exceptions inherit from PlatformError.
+
+No new exception type is introduced for Runtime Integration. `PluginError`
+covers both plugin load failures (raised during `Bootstrap.run()`, and
+therefore already wrapped as `BootstrapError` by Bootstrap's existing
+catch-all) and plugin `start()`/`stop()` failures (raised during
+`Application.start()`/`stop()`, and propagated to the caller unwrapped,
+since `Application` introduces no new catch-all of its own).
+
+---
+
+## Startup Abort Rules
+
+- A failure during `Bootstrap.run()` (configuration, service registration,
+  plugin discovery, or plugin load) raises `BootstrapError` and never
+  yields a partially-constructed `Application`.
+- A failure during `Application.start()` (a plugin's `start()` raising)
+  propagates `PluginError` to the caller. `Lifecycle.start()` is never
+  called in this case, so `Lifecycle.state` remains `CREATED` and
+  `HealthService.status()` remains `NOT_STARTED` — an accurate, not a
+  misleading, report.
+- `Application.start()` does not catch and suppress plugin failures under
+  any circumstance.
 
 ---
 
@@ -1276,6 +1438,10 @@ class Application:
     @property
     def context(self) -> ApplicationContext:
         ...
+
+    @property
+    def is_running(self) -> bool:
+        ...
 ```
 
 ---
@@ -1296,6 +1462,8 @@ class ApplicationContext:
     lifecycle: Lifecycle
 
     health: HealthService
+
+    plugins: PluginLoader
 ```
 
 ---
@@ -1327,6 +1495,25 @@ class ServiceContainer:
 
 ---
 
+## Service Registry
+
+```python
+class ServiceRegistry:
+
+    def register(
+        self,
+        interface: type,
+    ) -> None:
+        ...
+
+    def registered_services(
+        self,
+    ) -> list[type]:
+        ...
+```
+
+---
+
 ## Lifecycle
 
 ```python
@@ -1340,6 +1527,49 @@ class Lifecycle:
 
     @property
     def state(self) -> LifecycleState:
+        ...
+```
+
+---
+
+## Health Service
+
+```python
+class HealthService:
+
+    def status(self) -> HealthStatus:
+        ...
+
+    def is_ready(self) -> bool:
+        ...
+
+    def is_running(self) -> bool:
+        ...
+```
+
+---
+
+## Plugin Loader
+
+```python
+class PluginLoader:
+
+    def discover(self) -> list[str]:
+        ...
+
+    def load(self, name: str) -> None:
+        ...
+
+    def start(self, name: str) -> None:
+        ...
+
+    def stop(self, name: str) -> None:
+        ...
+
+    def discovered_plugins(self) -> list[str]:
+        ...
+
+    def state_of(self, name: str) -> PluginState:
         ...
 ```
 
@@ -1361,12 +1591,11 @@ These interfaces define the Platform API.
 
 No additional public APIs should be introduced without updating this specification.
 
-> **Note (recorded follow-up, not part of this revision):** `HealthService`
-> and `ServiceRegistry` are referenced by type in the `ApplicationContext`
-> stub above but do not yet have their own subsections in this section,
-> unlike their siblings `Lifecycle` and `ServiceContainer`. This is a
-> pre-existing completeness gap tracked as separate follow-up work and is
-> intentionally not resolved in this revision.
+The previous completeness gap in this section — `HealthService` and
+`ServiceRegistry` referenced by type in `ApplicationContext` without their
+own subsections — is resolved above. `PluginLoader` is added to this
+section for the same reason, now that Runtime Integration makes it part of
+the Platform's active public surface via `ApplicationContext.plugins`.
 
 ---
 
@@ -1422,6 +1651,8 @@ tests/
     test_health.py
 
     test_lifecycle.py
+
+    test_runtime_integration.py
 ```
 
 Each module shall have a single responsibility.
@@ -1514,6 +1745,48 @@ Verify
 - STOPPING
 - STOPPED
 - FAILED
+
+---
+
+## Runtime Integration
+
+Every Runtime Integration test exercises `Bootstrap.run()` and
+`Application.start()`/`stop()` together, against a synthesized temporary
+plugin package (the same pattern already used by `test_plugins.py`),
+rather than mocking `PluginLoader`.
+
+Verify
+
+- `Bootstrap.run()` constructs a fully wired, unstarted `Application`
+  whose context includes a `PluginLoader` with all plugins discovered and
+  loaded (DISCOVERED → LOADED)
+- plugin discovery: an unimportable plugins root raises `BootstrapError`
+  and no `Application` is returned
+- plugin loading: a discovered plugin missing `plugin_class`, or exposing
+  something that is not a concrete `Plugin` subclass, raises
+  `BootstrapError` during `Bootstrap.run()`
+- plugin start: `Application.start()` transitions every loaded plugin
+  LOADED → STARTED, in discovery order, before `Lifecycle` starts
+- Lifecycle transition: `Lifecycle.state` reaches `READY` only after every
+  plugin has reached `STARTED`; `HealthService.is_ready()` is `True` only
+  at that point
+- graceful shutdown: `Application.stop()` transitions every started plugin
+  STARTED → STOPPED, in reverse discovery order, before `Lifecycle`
+  transitions to `STOPPED`
+- failure propagation: a plugin whose `start()` raises causes
+  `Application.start()` to propagate `PluginError`, and `Lifecycle.state`
+  remains `CREATED` (`HealthService.status()` remains `NOT_STARTED`)
+- idempotency: calling `Application.start()` twice does not call
+  `PluginLoader.start()` a second time for any plugin; the same holds for
+  `Application.stop()` and `PluginLoader.stop()`
+- startup ordering: with ≥2 plugins, a shared call-order log confirms all
+  plugins are started, in discovery order, strictly before
+  `Lifecycle.start()` is invoked
+- shutdown ordering: with ≥2 plugins, a shared call-order log confirms all
+  plugins are stopped, in reverse discovery order, strictly before
+  `Lifecycle.stop()` is invoked
+- zero plugins: an empty plugins package is not an error; startup and
+  shutdown both succeed trivially
 
 ---
 
@@ -1658,7 +1931,13 @@ Initializing service container...
 Registering platform services...
 ✓
 
+Discovering plugins...
+✓
+
 Loading plugins...
+✓
+
+Starting plugins...
 ✓
 
 Starting lifecycle...
@@ -1673,9 +1952,9 @@ Application ready.
 
 Application terminates gracefully.
 
-Every service is released.
+Every plugin is stopped before Lifecycle stops.
 
-Every plugin is stopped.
+Every service is released.
 
 Logs are flushed.
 
@@ -1685,7 +1964,7 @@ No uncaught exception remains.
 
 ## Testing
 
-All unit tests pass.
+All unit tests pass, including the Runtime Integration suite (§25).
 
 ```bash
 uv run pytest
@@ -1761,6 +2040,93 @@ Each pull request shall pass:
 
 before merge.
 
+PR #8's scope is fully defined by §30a (Runtime Wiring Contract) and the
+Runtime Integration subsection of §25. No aspect of PR #8's design remains
+undecided as of this revision.
+
+---
+
+# 30a. Runtime Wiring Contract
+
+This section is the authoritative, implementation-level contract for
+Runtime Integration (PR #8). It resolves the ownership question raised
+during PR #8's Definition of Ready review; see D-009 in
+050_DECISION_LOG.md for the decision record.
+
+## Ownership
+
+```
+Application (runtime orchestrator)
+   ↓
+Bootstrap (construction-time orchestrator)
+   ├── PluginLoader   (infrastructure component)
+   └── Lifecycle      (pure state machine)
+```
+
+- `Bootstrap` constructs the object graph exactly once, and performs
+  plugin discovery and loading as part of that construction.
+- `Application` owns runtime `start()`/`stop()`, driving both
+  `PluginLoader` and `Lifecycle` at the appropriate points.
+- `Lifecycle` remains a pure state machine. It must not own, construct,
+  or reference `PluginLoader` in any form.
+
+## Construction (owned by `Bootstrap.run()`)
+
+1. Load `Settings`
+2. Configure logging
+3. Create `ServiceRegistry`, `ServiceContainer`
+4. Register core services: `Settings`, `Logger`, `Lifecycle`,
+   `HealthService` (unchanged from PR #7)
+5. Construct `PluginLoader(container, registry, logger, package_name=settings.plugins_package)`
+6. `PluginLoader.discover()` — find all plugin packages
+7. For each discovered plugin, in discovery order: `PluginLoader.load(name)`
+   — DISCOVERED → LOADED
+8. Construct `ApplicationContext`, including `plugins: PluginLoader`
+9. Construct and return an unstarted `Application`
+
+Steps 5–7 execute inside `Bootstrap.run()`'s existing exception handling —
+a discovery failure or a plugin contract violation therefore already
+raises `BootstrapError`, with no new exception-handling logic required.
+
+## Runtime start (owned by `Application.start()`)
+
+1. No-op if already running (existing idempotency, unchanged)
+2. Log startup banner (existing behavior, unchanged)
+3. For each LOADED plugin, in discovery order: `PluginLoader.start(name)`
+   — LOADED → STARTED
+4. `Lifecycle.start()` — CREATED → STARTING → READY
+
+If step 3 raises for any plugin, step 4 is never reached: `PluginError`
+propagates to the caller of `Application.start()`, and `Lifecycle.state`
+remains `CREATED`.
+
+## Runtime stop (owned by `Application.stop()`)
+
+1. No-op if not running (existing idempotency, unchanged)
+2. For each STARTED plugin, in **reverse** discovery order:
+   `PluginLoader.stop(name)` — STARTED → STOPPED
+3. `Lifecycle.stop()` — READY → STOPPING → STOPPED
+4. Log "Platform stopped" (existing behavior, unchanged)
+
+## ApplicationContext additions
+
+`ApplicationContext` gains one field: `plugins: PluginLoader`, populated
+by `Bootstrap` exactly like `lifecycle` and `health` are populated today.
+The context remains frozen after construction.
+
+## Configuration additions
+
+`Settings` gains `plugins_package: str = "atlas.plugins"`, replacing
+`PluginLoader`'s current hardcoded default parameter. `Bootstrap` passes
+this setting explicitly when constructing `PluginLoader`. This is a
+specification requirement for the implementation phase of PR #8; it is
+not applied to source code as part of this Specification Freeze.
+
+## Dependency rules
+
+See §16 for the full, authoritative table. Summary: `Bootstrap` and
+`Application` may both depend on `PluginLoader`; `Lifecycle` may not.
+
 ---
 
 # 31. Definition of Done
@@ -1769,10 +2135,10 @@ The Platform Core is considered complete when:
 
 - all Platform services initialize correctly
 - dependency resolution is deterministic
-- plugins load successfully
-- lifecycle is fully operational
-- graceful shutdown succeeds
-- automated tests pass
+- plugins load, start, and stop successfully, per §30a
+- lifecycle is fully operational, with no knowledge of plugins
+- graceful shutdown succeeds, in the order defined by §8 and §30a
+- automated tests pass, including Runtime Integration (§25)
 - static analysis passes
 - documentation matches implementation
 
