@@ -1,12 +1,12 @@
 # 050 — Decision Log
 
-**Version:** 1.0
+**Version:** 1.1
 
 **Status:** Active
 
 **Owner:** Architecture
 
-**Last Updated:** 2026-07-15
+**Last Updated:** 2026-07-22
 
 ---
 
@@ -311,6 +311,105 @@ Prevent vendor lock-in.
 ### Consequences
 
 Exchange implementations become replaceable infrastructure adapters.
+
+---
+
+## D-009
+
+### Title
+
+Runtime Integration Ownership: Bootstrap and Application Orchestrate, Lifecycle Stays Pure
+
+### Status
+
+Accepted
+
+### Date
+
+2026-07-22
+
+### Context
+
+PR #8 (Runtime Integration) required wiring the existing, previously
+inert `PluginLoader` (introduced in PR #6) into the actual startup and
+shutdown sequence. The Definition of Ready review for PR #8 found that
+SPEC-060 §19 assigned Lifecycle the responsibility to "coordinate
+plugins," while §7 (Startup Sequence), §8 (Shutdown Sequence), and the
+Runtime Lifecycle diagram in 010_ARCHITECTURE.md all modeled plugin
+loading as a step alongside — not inside — Lifecycle's own start/stop
+transitions. This inconsistency meant PR #8 could not begin without first
+deciding which component owns plugin coordination at runtime.
+
+### Decision
+
+`Lifecycle` does not own, construct, or reference `PluginLoader` in any
+form, and none of its responsibilities include plugin coordination.
+
+`Bootstrap` constructs `PluginLoader` and `Lifecycle` as sibling
+components during one-time object graph construction, and performs
+plugin discovery and loading (DISCOVERED → LOADED) at that time.
+
+`Application` — not `Lifecycle` — drives plugin start and stop at
+runtime (LOADED → STARTED and STARTED → STOPPED), sequenced immediately
+around its existing calls to `Lifecycle.start()` and `Lifecycle.stop()`:
+plugins start before Lifecycle reaches READY, and plugins stop (in
+reverse discovery order) before Lifecycle reaches STOPPED.
+
+The full construction and runtime sequence is recorded as the
+authoritative contract in SPEC-060 §30a.
+
+### Alternatives Considered
+
+- **Lifecycle owns PluginLoader directly.** Inject `PluginLoader` into
+  `Lifecycle`'s constructor and drive plugin start/stop from within
+  `Lifecycle.start()`/`stop()`. Rejected: this would break `Lifecycle`'s
+  already-merged, already-tested public interface from PR #7, couple a
+  pure state machine to plugin failure handling, and would not actually
+  resolve the inconsistency — it would require rewriting §7 and §8 to
+  match §19 instead of the reverse, with no clear reason to prefer that
+  direction.
+- **A new dedicated runtime-orchestrator component**, separate from both
+  `Bootstrap` and `Application`. Rejected as unnecessary: `Application`
+  already exists specifically for this responsibility (§11 — "start
+  platform / stop platform"), and introducing a new component to
+  duplicate that role would violate the Engineering Handbook's guidance
+  to prefer an existing module over a new one when one can reasonably
+  own the responsibility.
+
+### Rationale
+
+- Preserves `Lifecycle` exactly as merged in PR #7: no regression risk to
+  already-tested code, and no need to reopen a just-completed milestone.
+- Matches what §7, §8, and 010_ARCHITECTURE.md already modeled
+  independently of §19 — three sources agreeing against one outlier is
+  strong evidence the outlier's wording was imprecise, not that the
+  architecture was undecided.
+- Keeps every component's reason to change singular, per the Engineering
+  Handbook's "Small Components" principle: `Lifecycle` changes only if
+  Platform state semantics change; `PluginLoader` changes only if plugin
+  behavior changes; `Application` changes only if runtime orchestration
+  changes.
+- Allows plugin failures to be handled with Fail Fast semantics (§21,
+  §26) without introducing `HealthStatus.FAILED`: a plugin `start()`
+  failure simply prevents `Lifecycle.start()` from ever being called, so
+  `HealthService` continues reporting an accurate `NOT_STARTED` rather
+  than requiring a new persisted failure state.
+
+### Consequences
+
+- `Lifecycle` (`src/atlas/platform/lifecycle.py`) requires no changes for
+  PR #8.
+- `Application.start()`/`stop()` gain a second collaborator
+  (`PluginLoader`) alongside `Lifecycle`, formalizing `Application` as
+  the Platform's sole runtime orchestrator.
+- `ApplicationContext` gains one field: `plugins: PluginLoader`.
+- `Settings` gains one field: `plugins_package: str = "atlas.plugins"`.
+- SPEC-060 §7, §8, §11, §12, §15, §16, §18, §19, §20, §21, §23, §25, §28,
+  §30 are amended, and a new §30a is added, to make the specification
+  internally consistent with this decision. See PR8_SPEC_FREEZE/MANIFEST.md
+  for the itemized list.
+- `HealthStatus.FAILED` remains defined but unreachable; it is not
+  reintroduced as part of this decision.
 
 ---
 
